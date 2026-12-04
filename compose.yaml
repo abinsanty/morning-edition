@@ -1,0 +1,13 @@
+services:
+  morning-edition:
+    build: .
+    container_name: morning-edition
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/data
