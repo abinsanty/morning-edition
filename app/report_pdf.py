@@ -1,4 +1,5 @@
 import io
+import re
 from html import escape
 
 from pypdf import PdfReader
@@ -19,14 +20,36 @@ BODY = ParagraphStyle("Body", fontName="Helvetica", fontSize=10.5, leading=12.8,
 SMALL = ParagraphStyle("Source", parent=BODY, fontSize=10, leading=11.5, spaceAfter=3)
 HEADING = ParagraphStyle("Section", fontName="Helvetica-Bold", fontSize=13.5, leading=15.5, spaceBefore=4, spaceAfter=4, keepWithNext=True)
 ITEM_HEAD = ParagraphStyle("ItemHead", fontName="Helvetica-Bold", fontSize=10.5, leading=12.5, spaceBefore=3, spaceAfter=2, keepWithNext=True)
+_DASH_TRANSLATION = str.maketrans({
+    "\u2010": "-",
+    "\u2011": "-",
+    "\u2012": "-",
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2015": "-",
+    "\u2212": "-",
+    "\ufe58": "-",
+    "\ufe63": "-",
+    "\uff0d": "-",
+})
+
+
 def _safe(value) -> str:
-    return escape(str(value if value not in (None, "") else "Unavailable")).replace("\n", " ")
+    text = str(value if value not in (None, "") else "Unavailable")
+    return escape(text.translate(_DASH_TRANSLATION)).replace("\n", " ")
+
+
+def _brief(value, limit: int) -> str:
+    text = str(value if value not in (None, "") else "Unavailable").strip()
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
+    return _safe(text)
 
 
 def _link(label: str, url: str) -> str:
     if not isinstance(url, str) or not url.startswith(("https://", "http://")):
         return ""
-    return f'<link href="{escape(url, quote=True)}" color="#000000"><u>{_safe(label)}</u></link>'
+    return _safe(label)
 
 
 def _sources(items) -> str:
@@ -37,7 +60,7 @@ def _sources(items) -> str:
 
 
 def _section(title: str, story: list):
-    story.append(Paragraph(_safe(title).upper(), HEADING))
+    story.append(Paragraph(_safe(title.upper()), HEADING))
 
 
 def _weather(report: dict, story: list):
@@ -51,11 +74,11 @@ def _weather(report: dict, story: list):
         story.append(Paragraph(_safe(place.get("location", "Location")), ITEM_HEAD))
         line = (
             f"High/low: {_safe(place.get('high'))} / {_safe(place.get('low'))} · "
-            f"{_safe(place.get('conditions'))}<br/>"
-            f"Precipitation: {_safe(place.get('precipitation'))} · Wind: {_safe(place.get('wind'))}<br/>"
+            f"{_brief(place.get('conditions'), 70)}<br/>"
+            f"Precipitation: {_brief(place.get('precipitation'), 70)} · Wind: {_brief(place.get('wind'), 45)}<br/>"
             f"Sunrise/sunset: {_safe(place.get('sunrise'))} / {_safe(place.get('sunset'))}<br/>"
-            f"Hourly: {_safe(place.get('hourly'))}<br/>"
-            f"Plan: {_safe(place.get('recommendation'))}"
+            f"Hourly: {_brief(place.get('hourly'), 100)}<br/>"
+            f"Plan: {_brief(place.get('recommendation'), 75)}"
         )
         story.append(Paragraph(line, BODY))
         if place.get("sources"):
@@ -79,8 +102,8 @@ def _news(report: dict, story: list):
         _section(title, story)
         for item in selected:
             remaining.remove(item)
-            story.append(Paragraph(_safe(item.get("headline")), ITEM_HEAD))
-            story.append(Paragraph(f"{_safe(item.get('summary'))} <i>{_safe(item.get('date'))}; {_safe(item.get('kind'))}.</i>", BODY))
+            story.append(Paragraph(_brief(item.get("headline"), 85), ITEM_HEAD))
+            story.append(Paragraph(f"{_brief(item.get('summary'), 100)} <i>{_safe(item.get('date'))}; {_safe(item.get('kind'))}.</i>", BODY))
             source = _link(item.get("source", "Source"), item.get("url", ""))
             story.append(Paragraph("Source: " + source if source else "Source unavailable", SMALL))
     if remaining:
@@ -88,8 +111,8 @@ def _news(report: dict, story: list):
         for item in remaining:
             if not isinstance(item, dict):
                 continue
-            story.append(Paragraph(_safe(item.get("headline")), ITEM_HEAD))
-            story.append(Paragraph(f"{_safe(item.get('summary'))} <i>{_safe(item.get('date'))}; {_safe(item.get('kind'))}.</i>", BODY))
+            story.append(Paragraph(_brief(item.get("headline"), 85), ITEM_HEAD))
+            story.append(Paragraph(f"{_brief(item.get('summary'), 100)} <i>{_safe(item.get('date'))}; {_safe(item.get('kind'))}.</i>", BODY))
             source = _link(item.get("source", "Source"), item.get("url", ""))
             story.append(Paragraph("Source: " + source if source else "Source unavailable", SMALL))
 
@@ -104,15 +127,48 @@ def _markets(report: dict, story: list):
         values = data.get(key, [])
         if not isinstance(values, list):
             values = []
+        if not values:
+            continue
+        if key == "live_values":
+            available = [
+                value for value in values[:3]
+                if isinstance(value, dict) and value.get("value") not in (None, "", "unavailable")
+            ]
+            if not available:
+                story.append(Paragraph(f"{label}: unavailable (market closed).", BODY))
+                continue
+            names = {
+                "S&P 500 (^GSPC)": "S&P 500",
+                "Nasdaq Composite (^IXIC)": "Nasdaq",
+                "Dow Jones Industrial Average (^DJI)": "Dow",
+            }
+            parts = [f"{names.get(value.get('index'), _brief(value.get('index'), 18))}: {_safe(value.get('value'))}" for value in available]
+            story.append(Paragraph(f"{label}: " + "; ".join(parts), BODY))
+            continue
+        if key == "latest_close":
+            short_names = {
+                "S&P 500 (^GSPC)": "S&P 500",
+                "Nasdaq Composite (^IXIC)": "Nasdaq",
+                "Dow Jones Industrial Average (^DJI)": "Dow",
+            }
+            parts = []
+            for value in values[:3]:
+                if not isinstance(value, dict):
+                    continue
+                name = short_names.get(value.get("index"), _brief(value.get("index"), 18))
+                parts.append(f"{name}: {_safe(value.get('value'))} ({_safe(value.get('change_percent'))})")
+            close_date = _safe(values[0].get("date")) if isinstance(values[0], dict) else ""
+            if parts:
+                story.append(Paragraph(f"<b>{label} ({close_date}):</b> " + "; ".join(parts), BODY))
+            continue
         story.append(Paragraph(label, ITEM_HEAD))
         for value in values[:3]:
             if isinstance(value, dict):
-                story.append(Paragraph(" · ".join(f"{_safe(k.replace('_', ' '))}: {_safe(v)}" for k, v in value.items()), BODY))
+                fields = ("index", "value", "change_percent", "date")
+                story.append(Paragraph(" · ".join(f"{_safe(key.replace('_', ' '))}: {_safe(value[key])}" for key in fields if key in value), BODY))
     for key, label in (("notable_moves", "Notable moves"), ("economic_developments", "Economy")):
         if data.get(key):
-            story.append(Paragraph(f"<b>{label}:</b> {_safe(data[key])}", BODY))
-    if data.get("sources"):
-        story.append(Paragraph(_sources(data["sources"]), SMALL))
+            story.append(Paragraph(f"<b>{label}:</b> {_brief(data[key], 80)}", BODY))
 
 
 def _week(report: dict, story: list):
@@ -122,10 +178,10 @@ def _week(report: dict, story: list):
         for item in events[:8]:
             if not isinstance(item, dict):
                 continue
-            href = _link(item.get("source", "Source"), item.get("url", ""))
-            source = f" · {href}" if href else ""
-            story.append(Paragraph(f"<b>{_safe(item.get('date'))} {_safe(item.get('time_and_zone'))}:</b> {_safe(item.get('event'))}{source}", BODY))
-    story.append(Paragraph(f"Calendar: {_safe(report.get('calendar_note', 'Unavailable'))}", SMALL))
+                source = _link(item.get("source", "Source"), item.get("url", ""))
+                source_text = f" · {source}" if source else ""
+                story.append(Paragraph(f"<b>{_safe(item.get('date'))} {_safe(item.get('time_and_zone'))}:</b> {_brief(item.get('event'), 120)}{source_text}", BODY))
+            story.append(Paragraph(f"Calendar: {_brief(report.get('calendar_note', 'Unavailable'), 100)}", SMALL))
 
 
 def _sports(report: dict, story: list):
@@ -136,16 +192,16 @@ def _sports(report: dict, story: list):
     games = data.get("nba_games", [])
     if isinstance(games, list):
         if not games:
-            story.append(Paragraph(_safe(data.get("note", "No NBA games or verified recaps available.")), BODY))
+            story.append(Paragraph(_brief(data.get("note", "No NBA games or verified recaps available."), 140), BODY))
         for game in games[:6]:
             if not isinstance(game, dict):
                 continue
             recap = _link("Official recap", game.get("recap_url", ""))
-            story.append(Paragraph(f"<b>{_safe(game.get('matchup'))}: {_safe(game.get('score'))}.</b> {_safe(game.get('takeaway'))} {recap}", BODY))
+            story.append(Paragraph(f"<b>{_brief(game.get('matchup'), 70)}: {_brief(game.get('score'), 40)}.</b> {_brief(game.get('takeaway'), 100)} {recap}", BODY))
     if data.get("nc_state"):
-        story.append(Paragraph(f"<b>NC State:</b> {_safe(data['nc_state'])}", BODY))
+        story.append(Paragraph(f"<b>NC State:</b> {_brief(data['nc_state'], 180)}", BODY))
     if data.get("other_major"):
-        story.append(Paragraph(f"<b>Other:</b> {_safe(data['other_major'])}", BODY))
+        story.append(Paragraph(f"<b>Other:</b> {_brief(data['other_major'], 140)}", BODY))
     if data.get("sources"):
         story.append(Paragraph(_sources(data["sources"]), SMALL))
 
@@ -166,7 +222,7 @@ def _header(canvas, doc):
         canvas.setFont("Helvetica-Bold", 10.5)
         canvas.drawString(0.5 * inch, 1.7 * inch, "JOURNAL")
         prompt = doc.journal_prompt or "What is one meaningful thing you want to focus on today, and why?"
-        prompt_paragraph = Paragraph(escape(prompt), BODY)
+        prompt_paragraph = Paragraph(_safe(prompt), BODY)
         prompt_paragraph.wrapOn(canvas, letter[0] - 1 * inch, 0.3 * inch)
         prompt_paragraph.drawOn(canvas, 0.5 * inch, 1.38 * inch)
         canvas.setLineWidth(0.4)
@@ -219,9 +275,9 @@ def create_pdf(report: dict, output_path: str) -> dict:
     _section("Daily Learning", story)
     learning = report.get("learning", {})
     if isinstance(learning, dict):
-        story.append(Paragraph(f"<b>{_safe(learning.get('topic'))}:</b> {_safe(learning.get('text'))}", BODY))
+        story.append(Paragraph(f"<b>{_brief(learning.get('topic'), 70)}:</b> {_brief(learning.get('text'), 300)}", BODY))
     _section("Today's Suggestion", story)
-    story.append(Paragraph(_safe(report.get("suggestion")), BODY))
+    story.append(Paragraph(_brief(report.get("suggestion"), 180), BODY))
     doc.build(story)
     pdf_bytes = buffer.getvalue()
     reader = PdfReader(io.BytesIO(pdf_bytes))

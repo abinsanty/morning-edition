@@ -19,7 +19,6 @@ def create_report() -> tuple[dict, str]:
     response = client.responses.create(
         model=model,
         tools=[{"type": "web_search"}],
-        text={"format": {"type": "json_object"}},
         input=(
             f"Edition date: {now:%A, %B %-d, %Y}. Current local time: {now:%Y-%m-%d %H:%M %Z}. "
             "Return only the requested JSON object.\n\n" + REPORT_PROMPT
