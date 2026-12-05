@@ -13,6 +13,9 @@ from reportlab.platypus import (
     PageBreak,
     PageTemplate,
     Paragraph,
+    Table,
+    TableStyle,
+    Flowable,
 )
 
 
@@ -20,6 +23,8 @@ BODY = ParagraphStyle("Body", fontName="Helvetica", fontSize=10.5, leading=12.8,
 SMALL = ParagraphStyle("Source", parent=BODY, fontSize=10, leading=11.5, spaceAfter=3)
 HEADING = ParagraphStyle("Section", fontName="Helvetica-Bold", fontSize=13.5, leading=15.5, spaceBefore=4, spaceAfter=4, keepWithNext=True)
 ITEM_HEAD = ParagraphStyle("ItemHead", fontName="Helvetica-Bold", fontSize=10.5, leading=12.5, spaceBefore=3, spaceAfter=2, keepWithNext=True)
+NBA_CELL = ParagraphStyle("NbaCell", parent=SMALL, fontSize=8.5, leading=10, spaceAfter=0)
+NBA_HEADER = ParagraphStyle("NbaHeader", parent=NBA_CELL, fontName="Helvetica-Bold", textColor=colors.white)
 _DASH_TRANSLATION = str.maketrans({
     "\u2010": "-",
     "\u2011": "-",
@@ -42,8 +47,14 @@ def _safe(value) -> str:
 def _brief(value, limit: int) -> str:
     text = str(value if value not in (None, "") else "Unavailable").strip()
     if len(text) > limit:
-        text = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
+        text = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-")
     return _safe(text)
+
+
+def _nba_score(value) -> str:
+    text = str(value if value not in (None, "") else "Unavailable")
+    scores = re.findall(r"\b\d{2,3}\b", text)
+    return f"{scores[0]}-{scores[1]}" if len(scores) >= 2 else _brief(text, 36)
 
 
 def _link(label: str, url: str) -> str:
@@ -63,12 +74,41 @@ def _section(title: str, story: list):
     story.append(Paragraph(_safe(title.upper()), HEADING))
 
 
+class JournalBlock(Flowable):
+    def __init__(self, prompt: str):
+        super().__init__()
+        self.prompt = Paragraph(_brief(prompt, 180), BODY)
+
+    def wrap(self, availWidth, availHeight):
+        prompt_width, prompt_height = self.prompt.wrap(availWidth, availHeight)
+        self.width = availWidth
+        self.height = prompt_height + 22 + 5 * 18
+        return self.width, self.height
+
+    def draw(self):
+        canvas = self.canv
+        canvas.setFont("Helvetica-Bold", 13.5)
+        canvas.drawString(0, self.height - 15, "JOURNAL")
+        prompt_y = self.height - 28
+        _, prompt_height = self.prompt.wrap(self.width, prompt_y)
+        self.prompt.drawOn(canvas, 0, prompt_y - prompt_height)
+        canvas.setLineWidth(0.45)
+        line_y = prompt_y - prompt_height - 18
+        for _ in range(5):
+            canvas.line(0, line_y, self.width, line_y)
+            line_y -= 18
+
+
 def _weather(report: dict, story: list):
     _section("Weather", story)
     weather = report.get("weather", [])
     if not isinstance(weather, list):
         weather = []
-    for place in weather[:2]:
+    weather = [
+        place for place in weather
+        if isinstance(place, dict) and "raleigh" in str(place.get("location", "")).casefold()
+    ]
+    for place in weather[:1]:
         if not isinstance(place, dict):
             continue
         story.append(Paragraph(_safe(place.get("location", "Location")), ITEM_HEAD))
@@ -178,10 +218,9 @@ def _week(report: dict, story: list):
         for item in events[:8]:
             if not isinstance(item, dict):
                 continue
-                source = _link(item.get("source", "Source"), item.get("url", ""))
-                source_text = f" · {source}" if source else ""
-                story.append(Paragraph(f"<b>{_safe(item.get('date'))} {_safe(item.get('time_and_zone'))}:</b> {_brief(item.get('event'), 120)}{source_text}", BODY))
-            story.append(Paragraph(f"Calendar: {_brief(report.get('calendar_note', 'Unavailable'), 100)}", SMALL))
+            source = _link(item.get("source", "Source"), item.get("url", ""))
+            source_text = f" · {source}" if source else ""
+            story.append(Paragraph(f"<b>{_safe(item.get('date'))} {_safe(item.get('time_and_zone'))}:</b> {_brief(item.get('event'), 120)}{source_text}", BODY))
 
 
 def _sports(report: dict, story: list):
@@ -191,13 +230,31 @@ def _sports(report: dict, story: list):
     _section("Sports", story)
     games = data.get("nba_games", [])
     if isinstance(games, list):
+        games = [game for game in games[:6] if isinstance(game, dict)]
         if not games:
             story.append(Paragraph(_brief(data.get("note", "No NBA games or verified recaps available."), 140), BODY))
-        for game in games[:6]:
-            if not isinstance(game, dict):
-                continue
-            recap = _link("Official recap", game.get("recap_url", ""))
-            story.append(Paragraph(f"<b>{_brief(game.get('matchup'), 70)}: {_brief(game.get('score'), 40)}.</b> {_brief(game.get('takeaway'), 100)} {recap}", BODY))
+        else:
+            rows = [[
+                Paragraph("Matchup", NBA_HEADER),
+                Paragraph("Score", NBA_HEADER),
+            ]]
+            for game in games:
+                rows.append([
+                    Paragraph(_brief(game.get("matchup"), 100), NBA_CELL),
+                    Paragraph(_nba_score(game.get("score")), NBA_CELL),
+                ])
+            table = Table(rows, colWidths=(2.35 * inch, 1.28 * inch), repeatRows=1, hAlign="LEFT")
+            table.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.black),
+                ("GRID", (0, 0), (-1, -1), 0.35, colors.black),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.whitesmoke]),
+            ]))
+            story.append(table)
     if data.get("nc_state"):
         story.append(Paragraph(f"<b>NC State:</b> {_brief(data['nc_state'], 180)}", BODY))
     if data.get("other_major"):
@@ -217,17 +274,7 @@ def _header(canvas, doc):
     canvas.setLineWidth(0.7)
     canvas.line(0.48 * inch, height - 58, width - 0.48 * inch, height - 58)
     canvas.setFont("Helvetica", 10)
-    canvas.drawRightString(width - 0.48 * inch, 0.25 * inch, f"{doc.page}")
-    if doc.page == 2:
-        canvas.setFont("Helvetica-Bold", 10.5)
-        canvas.drawString(0.5 * inch, 1.7 * inch, "JOURNAL")
-        prompt = doc.journal_prompt or "What is one meaningful thing you want to focus on today, and why?"
-        prompt_paragraph = Paragraph(_safe(prompt), BODY)
-        prompt_paragraph.wrapOn(canvas, letter[0] - 1 * inch, 0.3 * inch)
-        prompt_paragraph.drawOn(canvas, 0.5 * inch, 1.38 * inch)
-        canvas.setLineWidth(0.4)
-        for y in (1.13, 0.91, 0.69, 0.47, 0.25):
-            canvas.line(0.5 * inch, y * inch, width - 0.5 * inch, y * inch)
+    canvas.drawRightString(width - 0.48 * inch, 0.5 * inch, f"{doc.page}")
     canvas.restoreState()
 
 
@@ -239,7 +286,7 @@ def create_pdf(report: dict, output_path: str) -> dict:
         leftMargin=0.48 * inch,
         rightMargin=0.48 * inch,
         topMargin=0.9 * inch,
-        bottomMargin=0.42 * inch,
+        bottomMargin=0.5 * inch,
         title="The Morning Edition",
         author="Morning Edition",
     )
@@ -250,7 +297,7 @@ def create_pdf(report: dict, output_path: str) -> dict:
     col_width = (width - gap) / 2
     left_x = 0.48 * inch
     right_x = left_x + col_width + gap
-    first_bottom, second_bottom = 0.42 * inch, 1.75 * inch
+    first_bottom, second_bottom = 0.5 * inch, 0.5 * inch
     first_height, second_height = letter[1] - 0.9 * inch - first_bottom, letter[1] - 0.9 * inch - second_bottom
     first_frames = [
         Frame(left_x, first_bottom, col_width, first_height, leftPadding=0, rightPadding=2, topPadding=0, bottomPadding=0, id="p1l"),
@@ -278,6 +325,7 @@ def create_pdf(report: dict, output_path: str) -> dict:
         story.append(Paragraph(f"<b>{_brief(learning.get('topic'), 70)}:</b> {_brief(learning.get('text'), 300)}", BODY))
     _section("Today's Suggestion", story)
     story.append(Paragraph(_brief(report.get("suggestion"), 180), BODY))
+    story.append(JournalBlock(report.get("journal_prompt", "")))
     doc.build(story)
     pdf_bytes = buffer.getvalue()
     reader = PdfReader(io.BytesIO(pdf_bytes))

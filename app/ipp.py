@@ -1,7 +1,10 @@
 import http.client
 import os
+import re
 import ssl
 import struct
+import subprocess
+import tempfile
 from urllib.parse import urlsplit
 
 
@@ -47,7 +50,32 @@ def submit_pdf(pdf_bytes: bytes, printer_uri: str) -> dict:
     parsed = urlsplit(printer_uri)
     if parsed.scheme not in {"ipp", "ipps"} or not parsed.hostname or not parsed.path:
         raise ValueError("PRINTER_IPP_URI must be a complete ipp:// or ipps:// printer queue URI")
-    secure = parsed.scheme == "ipps"
+
+    if parsed.scheme == "ipp":
+        queue_name = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+        if not queue_name:
+            raise ValueError("PRINTER_IPP_URI must include a printer queue name")
+        with tempfile.NamedTemporaryFile(suffix=".pdf") as pdf_file:
+            pdf_file.write(pdf_bytes)
+            pdf_file.flush()
+            command = [
+                "lp",
+                "-h", f"{parsed.hostname}:{parsed.port or 631}",
+                "-d", queue_name,
+                "-o", "media=Letter",
+                "-o", "sides=two-sided-long-edge",
+                "-t", "The Morning Edition",
+                pdf_file.name,
+            ]
+            completed = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        if completed.returncode != 0:
+            detail = completed.stderr.strip() or completed.stdout.strip()
+            raise RuntimeError(f"CUPS lp submission failed: {detail or 'unknown error'}")
+        match = re.search(r"request id is ([^-]+)-(\d+)", completed.stdout)
+        job_id = int(match.group(2)) if match else None
+        return {"http_status": 200, "ipp_status": 0, "job_id": job_id}
+
+    secure = True
     port = parsed.port or 631
     connection_type = http.client.HTTPSConnection if secure else http.client.HTTPConnection
     kwargs = {"context": ssl.create_default_context()} if secure else {}
@@ -65,6 +93,9 @@ def submit_pdf(pdf_bytes: bytes, printer_uri: str) -> dict:
         + _attribute(0x42, "requesting-user-name", os.getenv("IPP_USER", "morning-edition"))
         + _attribute(0x42, "job-name", "The Morning Edition")
         + _attribute(0x49, "document-format", "application/pdf")
+        + b"\x02"  # job attributes
+        + _attribute(0x44, "media", "Letter")
+        + _attribute(0x44, "sides", "two-sided-long-edge")
         + b"\x03"  # end-of-attributes
         + pdf_bytes
     )

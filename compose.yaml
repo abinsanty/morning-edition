@@ -1,12 +1,30 @@
 services:
+  cups:
+    build:
+      context: ./cups
+    restart: unless-stopped
+    environment:
+      PRINTER_DEVICE_URI: ${PRINTER_IPP_URI:-}
+    expose:
+      - "631"
+    healthcheck:
+      test: ["CMD", "lpstat", "-r"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   morning-edition:
     build: .
     container_name: morning-edition
     restart: unless-stopped
+    depends_on:
+      cups:
+        condition: service_healthy
     env_file:
       - .env
     environment:
       DATA_DIR: /data
+      PRINTER_IPP_URI: ipp://cups:631/printers/MorningEdition
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
