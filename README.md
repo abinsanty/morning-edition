@@ -24,6 +24,36 @@ The scheduler is set to 6:00 a.m. in `America/New_York`. `PRINT_ENABLED` default
 | `PRINT_ENABLED` | Must be `true` to submit the PDF; defaults to `false` |
 | `DATA_DIR` | Persistent output and run history directory; defaults to `/data` |
 
+## Portainer deployment
+
+The Portainer stack pulls `abinsanty/morning-edition:latest` and `abinsanty/morning-edition-cups:latest` from Docker Hub. Both images are published for `linux/amd64` and `linux/arm64`. On the Ubuntu host, `uname -m` reports `x86_64`, which corresponds to Docker's `linux/amd64` platform.
+
+For the build history, architecture troubleshooting, repeatable multi-platform build commands, and Buildx cleanup instructions, see [Multi-platform Docker image builds](docs/multi-platform-builds.md).
+
+### Ports and healthchecks
+
+The app listens on port `8000` inside its container. In `compose.portainer.yaml`, `127.0.0.1:8001:8000` maps host port `8001` to that container port; host port `8000` was already in use by Portainer. The `127.0.0.1` binding means the app is reachable from the Ubuntu host itself, for example over SSH, but is not directly exposed to other machines on the LAN.
+
+Docker Compose port mappings use `HOST_PORT:CONTAINER_PORT`. The app and CUPS each have a healthcheck: the app check calls `/health` and verifies the scheduler is running, while the CUPS check verifies that its scheduler is responding. A healthy CUPS container alone does not confirm the app is healthy.
+
+### Configuration and printing
+
+For a Portainer stack deployed in the web editor, enter `OPENAI_API_KEY` and the physical printer's IPP address as stack environment variables. A `.env` file on the Mac is not automatically available to that stack. Keep the API key out of Compose files, documentation, and shared logs.
+
+IPP is the network protocol used to submit print jobs. CUPS is the print server/spooler in the `cups` container. The physical printer URI is passed to CUPS as `PRINTER_DEVICE_URI`; CUPS exposes a queue named `MorningEdition` on the private Compose network. The app submits jobs to `ipp://cups:631/printers/MorningEdition`. The physical printer URI and this internal queue URI serve different purposes.
+
+`PRINT_ENABLED=true` makes a new app run submit its generated PDF to the queue. With printing disabled, the app still generates and saves the PDF, which can be submitted separately. A successful test run generated a report, and a print test through the `MorningEdition` queue completed successfully.
+
+### Persistent data permissions
+
+The app runs as the non-root user `appuser` with UID/GID `10001`. Portainer bind-mounts a host directory at `/data` in the app container. On this host, the mounted directory needed to be owned by that UID/GID so the app could create dated report folders and update run history:
+
+```sh
+sudo chown -R 10001:10001 /data/compose/12/data
+```
+
+The host path is specific to this Portainer stack; verify the bind-mount source before applying the command on another host or stack. `sudo` was required for Docker CLI commands on the Ubuntu host because the SSH account did not have permission to access the Docker API socket.
+
 ## Notes
 
 - The computer, Docker host, network, and printer must be available at scheduled time.

@@ -1,0 +1,41 @@
+services:
+  cups:
+    image: abinsanty/morning-edition-cups:latest
+    restart: unless-stopped
+    environment:
+      PRINTER_DEVICE_URI: ${PRINTER_IPP_URI:-}
+    expose:
+      - "631"
+    healthcheck:
+      test: ["CMD", "lpstat", "-h", "127.0.0.1:631", "-r"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  morning-edition:
+    image: abinsanty/morning-edition:latest
+    container_name: morning-edition
+    restart: unless-stopped
+    depends_on:
+      cups:
+        condition: service_healthy
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in Portainer stack environment}
+      OPENAI_MODEL: gpt-5-mini
+      TIMEZONE: America/New_York
+      SCHEDULE_HOUR: "8"
+      SCHEDULE_MINUTE: "0"
+      PRINT_ENABLED: "true"
+      DATA_DIR: /data
+      PRINTER_IPP_URI: ipp://cups:631/printers/MorningEdition
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request; response = urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3); data = json.load(response); assert data['status'] == 'ok' and data['scheduler_running']"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - ./data:/data

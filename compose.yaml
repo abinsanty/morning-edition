@@ -25,6 +25,12 @@ services:
     environment:
       DATA_DIR: /data
       PRINTER_IPP_URI: ipp://cups:631/printers/MorningEdition
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request; response = urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3); data = json.load(response); assert data['status'] == 'ok' and data['scheduler_running']"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
